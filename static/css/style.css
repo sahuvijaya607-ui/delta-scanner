@@ -1840,16 +1840,25 @@ body {
   }
 }
 
-/* --- Monthly Safe OTM Strangle Strategy Panel --- */
+/* --- Weekly Friday Strangle & Full-Width Execution Panels --- */
+.weekly-algo-section {
+  margin-bottom: 14px;
+}
+
+.strangle-strategy-panel,
+.strategy-groups-panel {
+  grid-column: 1 / -1;
+}
+
 .strangle-strategy-panel {
-  border: 1px solid rgba(124, 58, 237, 0.4);
-  box-shadow: 0 4px 20px rgba(124, 58, 237, 0.08);
-  margin-top: 14px;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  box-shadow: 0 4px 20px rgba(16, 185, 129, 0.06);
 }
 
 .strangle-header-badges {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -1873,10 +1882,19 @@ body {
   font-size: 10px;
 }
 
-.badge-scheduler.active {
+.badge-scheduler.active,
+.badge-scheduler.badge-scheduler-on {
   background: rgba(16, 185, 129, 0.15);
   color: #34d399;
-  border-color: rgba(16, 185, 129, 0.4);
+  border-color: rgba(16, 185, 129, 0.45);
+  font-weight: 700;
+}
+
+.badge-scheduler.badge-atr-skip {
+  background: rgba(239, 68, 68, 0.15);
+  color: #f87171;
+  border-color: rgba(239, 68, 68, 0.45);
+  font-weight: 700;
 }
 
 .strangle-body {
@@ -1889,7 +1907,7 @@ body {
 .strangle-description-bar {
   background: #080d14;
   border: 1px solid var(--border-dim);
-  border-left: 3px solid #8b5cf6;
+  border-left: 3px solid #10b981;
   padding: 8px 12px;
   border-radius: var(--radius-sm);
   font-size: 11px;
