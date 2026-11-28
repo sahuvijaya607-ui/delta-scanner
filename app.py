@@ -3143,6 +3143,603 @@ def save_server_strategy_groups(groups: List[Dict[str, Any]]) -> None:
 
 
 
+def fetch_btc_atr7_pct(environment: str = "india", threshold: float = 4.0) -> Dict[str, Any]:
+
+    """Compute 7-day Average True Range % from completed BTCUSD daily candles (zero lookahead)."""
+
+    client = DeltaRESTClient(environment)
+
+    now_utc = datetime.now(timezone.utc)
+
+    end_ts = int(now_utc.timestamp())
+
+    start_ts = int((now_utc - timedelta(days=15)).timestamp())
+
+    raw = client.public_get(
+
+        "/v2/history/candles",
+
+        {"resolution": "1d", "symbol": "BTCUSD", "start": start_ts, "end": end_ts},
+
+    )
+
+    candles = raw if isinstance(raw, list) else []
+
+    today_utc_str = now_utc.strftime("%Y-%m-%d")
+
+    completed = []
+
+    for row in candles:
+
+        ts = int(safe_float(row.get("time"), 0))
+
+        if ts <= 0:
+
+            continue
+
+        dt_str = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
+
+        if dt_str >= today_utc_str:
+
+            continue
+
+        c_val = safe_float(row.get("close"))
+
+        h_val = safe_float(row.get("high"))
+
+        l_val = safe_float(row.get("low"))
+
+        if c_val > 0 and h_val > 0 and l_val > 0:
+
+            completed.append({"ts": ts, "date": dt_str, "h": h_val, "l": l_val, "c": c_val})
+
+    completed.sort(key=lambda x: x["ts"])
+
+    if len(completed) < 8:
+
+        raise ValueError(f"Insufficient completed daily candles for ATR(7): got {len(completed)}, need >= 8")
+
+    tr_pcts = []
+
+    for i in range(1, len(completed)):
+
+        cur = completed[i]
+
+        prev_c = completed[i - 1]["c"]
+
+        tr = max(cur["h"] - cur["l"], abs(cur["h"] - prev_c), abs(cur["l"] - prev_c))
+
+        tr_pcts.append((tr / cur["c"]) * 100.0)
+
+    last_7 = tr_pcts[-7:]
+
+    atr7_pct = round(sum(last_7) / len(last_7), 2)
+
+    return {
+
+        "ok": True,
+
+        "atr7_pct": atr7_pct,
+
+        "threshold": threshold,
+
+        "atr7_pass": atr7_pct < threshold,
+
+        "status": "PASS" if atr7_pct < threshold else "SKIP",
+
+        "last_completed_date": completed[-1]["date"],
+
+        "last_close": completed[-1]["c"],
+
+        "daily_tr_pcts": [round(x, 2) for x in last_7],
+
+    }
+
+
+
+
+
+def select_weekly_strangle_strikes(environment: str = "india") -> Dict[str, Any]:
+
+    """Select Next-Friday weekly expiry (~7 DTE) and OTM-1 Call + OTM-1 Put closest to spot."""
+
+    client = DeltaRESTClient(environment)
+
+    expiries = get_asset_expiries(environment, "BTC")
+
+    now_dt = datetime.now(timezone.utc)
+
+    weekly_candidates = []
+
+    for e in expiries:
+
+        val = e.get("value", "")
+
+        try:
+
+            exp_dt = datetime.strptime(val, "%d-%m-%Y").replace(tzinfo=timezone.utc)
+
+            dte = (exp_dt - now_dt).days
+
+            is_friday = exp_dt.weekday() == 4
+
+            if 4 <= dte <= 10:
+
+                weekly_candidates.append((0 if is_friday else 1, abs(dte - 7), dte, val))
+
+        except Exception:
+
+            continue
+
+    if not weekly_candidates:
+
+        for e in expiries:
+
+            val = e.get("value", "")
+
+            try:
+
+                exp_dt = datetime.strptime(val, "%d-%m-%Y").replace(tzinfo=timezone.utc)
+
+                dte = (exp_dt - now_dt).days
+
+                if dte >= 2:
+
+                    weekly_candidates.append((1, abs(dte - 7), dte, val))
+
+            except Exception:
+
+                continue
+
+    if not weekly_candidates:
+
+        raise ValueError("No suitable weekly BTC expiry found on Delta Exchange.")
+
+    weekly_candidates.sort()
+
+    _, _, chosen_dte, target_expiry = weekly_candidates[0]
+
+    tickers = client.public_get(
+
+        "/v2/tickers",
+
+        {
+
+            "contract_types": "call_options,put_options",
+
+            "underlying_asset_symbols": "BTC",
+
+            "expiry_date": target_expiry,
+
+        },
+
+    )
+
+    if not tickers or not isinstance(tickers, list):
+
+        raise ValueError(f"No option tickers available for weekly expiry {target_expiry}")
+
+    spot = 0.0
+
+    for t in tickers:
+
+        sp = safe_float(t.get("spot_price"))
+
+        if sp > 0:
+
+            spot = sp
+
+            break
+
+    if spot <= 0:
+
+        raise ValueError("Could not query BTC spot index price for weekly selection.")
+
+    def _build_leg(t: Dict[str, Any], is_call: bool) -> Optional[Dict[str, Any]]:
+
+        st = safe_float(t.get("strike_price"))
+
+        mark = safe_float(t.get("mark_price"))
+
+        if st <= 0 or mark <= 0:
+
+            return None
+
+        if is_call and st <= spot:
+
+            return None
+
+        if not is_call and st >= spot:
+
+            return None
+
+        quotes = t.get("quotes") or {}
+
+        bid = safe_float(quotes.get("best_bid"))
+
+        ask = safe_float(quotes.get("best_ask"))
+
+        dist_pct = round(((st - spot) / spot) * 100.0, 2)
+
+        return {
+
+            "product_id": t.get("product_id"),
+
+            "symbol": t.get("symbol"),
+
+            "strike": st,
+
+            "mark": mark,
+
+            "bid": bid,
+
+            "ask": ask,
+
+            "dist": dist_pct,
+
+            "abs_diff": abs(st - spot),
+
+        }
+
+    calls = [leg for t in tickers if t.get("contract_type") == "call_options" for leg in [_build_leg(t, True)] if leg]
+
+    puts = [leg for t in tickers if t.get("contract_type") == "put_options" for leg in [_build_leg(t, False)] if leg]
+
+    if not calls or not puts:
+
+        raise ValueError(f"Missing OTM-1 Call or Put for weekly expiry {target_expiry} (spot={spot}).")
+
+    calls.sort(key=lambda x: x["abs_diff"])
+
+    puts.sort(key=lambda x: x["abs_diff"])
+
+    return {
+
+        "expiry": target_expiry,
+
+        "dte": chosen_dte,
+
+        "spot": spot,
+
+        "call": calls[0],
+
+        "put": puts[0],
+
+    }
+
+
+
+
+
+def calculate_weekly_strangle_math(call_price: float, put_price: float, lots: int = 25, tp_pct: float = 0.60, sl_mult: float = 3.0) -> Dict[str, Any]:
+
+    """Weekly Friday Strangle math: 60% combined TP target and 3.0x per-leg native SL."""
+
+    btc_size = round(int(lots) * 0.001, 4)
+
+    combined_prem_per_btc = round(float(call_price) + float(put_price), 2)
+
+    total_credit = round(combined_prem_per_btc * btc_size, 2)
+
+    tp_dollar = round(total_credit * float(tp_pct), 2)
+
+    tp_exit_prem = round(combined_prem_per_btc * (1.0 - float(tp_pct)), 2)
+
+    call_sl_price = round(float(call_price) * float(sl_mult), 1)
+
+    put_sl_price = round(float(put_price) * float(sl_mult), 1)
+
+    return {
+
+        "lots": int(lots),
+
+        "btc_size": btc_size,
+
+        "call_price": round(float(call_price), 2),
+
+        "put_price": round(float(put_price), 2),
+
+        "combined_prem_per_btc": combined_prem_per_btc,
+
+        "total_credit": total_credit,
+
+        "tp_pct": round(float(tp_pct) * 100, 1),
+
+        "tp_dollar": tp_dollar,
+
+        "tp_exit_prem": tp_exit_prem,
+
+        "sl_mult": float(sl_mult),
+
+        "call_sl_price": call_sl_price,
+
+        "put_sl_price": put_sl_price,
+
+    }
+
+
+
+
+
+def execute_weekly_strangle_order(env: str, key: str, secret: str, lots: int = 25, tp_pct: float = 0.60, sl_mult: float = 3.0) -> Dict[str, Any]:
+
+    """Execute SELL MARKET orders for OTM-1 Call & Put, attach 3x per-leg native SL, and register WEEKLY_STRANGLE group."""
+
+    selection = select_weekly_strangle_strikes(env)
+
+    call_leg = selection["call"]
+
+    put_leg = selection["put"]
+
+    rest_client = DeltaRESTClient(env, key, secret)
+
+    call_res = rest_client.authenticated_request("POST", "/v2/orders", body={
+
+        "product_id": int(call_leg["product_id"]),
+
+        "size": int(lots),
+
+        "side": "sell",
+
+        "order_type": "market_order",
+
+        "time_in_force": "ioc",
+
+        "client_order_id": f"wk-c-{secrets.token_hex(4)}",
+
+    })
+
+    try:
+
+        put_res = rest_client.authenticated_request("POST", "/v2/orders", body={
+
+            "product_id": int(put_leg["product_id"]),
+
+            "size": int(lots),
+
+            "side": "sell",
+
+            "order_type": "market_order",
+
+            "time_in_force": "ioc",
+
+            "client_order_id": f"wk-p-{secrets.token_hex(4)}",
+
+        })
+
+    except Exception as put_err:
+
+        logger.critical("Weekly Strangle Put order failed after Call succeeded! Rolling back Call: %s", put_err)
+
+        try:
+
+            rest_client.authenticated_request("POST", "/v2/orders", body={
+
+                "product_id": int(call_leg["product_id"]),
+
+                "size": int(lots),
+
+                "side": "buy",
+
+                "order_type": "market_order",
+
+                "reduce_only": True,
+
+                "time_in_force": "ioc",
+
+                "client_order_id": f"wkrb-c-{secrets.token_hex(4)}",
+
+            })
+
+        except Exception as rb_err:
+
+            logger.critical("CRITICAL: Weekly Call rollback failed: %s", rb_err)
+
+        raise DeltaAPIError(f"Weekly Put execution failed ({put_err}). Emergency rollback executed on Call leg.") from put_err
+
+    call_fill = safe_float((call_res or {}).get("average_fill_price")) or call_leg["mark"]
+
+    put_fill = safe_float((put_res or {}).get("average_fill_price")) or put_leg["mark"]
+
+    math_data = calculate_weekly_strangle_math(call_fill, put_fill, lots=lots, tp_pct=tp_pct, sl_mult=sl_mult)
+
+    call_sl_price = math_data["call_sl_price"]
+
+    put_sl_price = math_data["put_sl_price"]
+
+    set_delta_native_bracket_sl(env, key, secret, int(call_leg["product_id"]), int(lots), call_sl_price)
+
+    set_delta_native_bracket_sl(env, key, secret, int(put_leg["product_id"]), int(lots), put_sl_price)
+
+    group_id = f"grp_weekly_{int(time.time() * 1000)}"
+
+    new_group = {
+
+        "id": group_id,
+
+        "name": f"BTC Weekly Friday Strangle ({lots} Lots)",
+
+        "strategy_type": "WEEKLY_STRANGLE",
+
+        "lots": int(lots),
+
+        "surviving_leg_hold": True,
+
+        "surviving_leg_mode": False,
+
+        "positions": [
+
+            {"product_id": call_leg["product_id"], "symbol": call_leg["symbol"], "size": -int(lots), "side": "sell", "entry_price": call_fill},
+
+            {"product_id": put_leg["product_id"], "symbol": put_leg["symbol"], "size": -int(lots), "side": "sell", "entry_price": put_fill},
+
+        ],
+
+        "target": math_data["tp_dollar"],
+
+        "stopLoss": 999999.0,
+
+        "native_sl_call": call_sl_price,
+
+        "native_sl_put": put_sl_price,
+
+        "total_credit": math_data["total_credit"],
+
+        "status": "MONITORING",
+
+        "created_at": datetime.now(timezone.utc).isoformat(),
+
+        "notes": f"Weekly Strangle {lots} Lots · 60% TP: +${math_data['tp_dollar']} | 3x Native SL: C@{call_sl_price} P@{put_sl_price}",
+
+    }
+
+    with GROUPS_LOCK:
+
+        groups = load_server_strategy_groups()
+
+        groups.insert(0, new_group)
+
+        save_server_strategy_groups(groups)
+
+    logger.info("Deployed Weekly Friday Strangle: %s | TP: +$%.2f | 3x SL: C@%s P@%s", new_group["name"], math_data["tp_dollar"], call_sl_price, put_sl_price)
+
+    return {"ok": True, "success": True, "group": new_group, "call_order": call_res, "put_order": put_res, "math": math_data, "selection": selection}
+
+
+
+
+
+WEEKLY_SCHEDULER_FILE = os.path.join(os.path.dirname(__file__), ".weekly_scheduler.json")
+
+
+def load_weekly_scheduler() -> Dict[str, Any]:
+
+    """Load automated Friday 23:30 IST Weekly Strangle scheduler settings."""
+
+    default_cfg = {
+
+        "enabled": False,
+
+        "lots": 25,
+
+        "tp_pct": 0.60,
+
+        "sl_mult": 3.0,
+
+        "atr_max": 4.0,
+
+        "last_executed_week": "",
+
+        "last_status": "IDLE",
+
+        "last_atr7_pct": None,
+
+    }
+
+    if not os.path.exists(WEEKLY_SCHEDULER_FILE):
+
+        return default_cfg
+
+    try:
+
+        with open(WEEKLY_SCHEDULER_FILE, "r", encoding="utf-8") as f:
+
+            data = json.load(f)
+
+            if isinstance(data, dict):
+
+                for k, v in default_cfg.items():
+
+                    data.setdefault(k, v)
+
+                return data
+
+    except Exception:
+
+        pass
+
+    return default_cfg
+
+
+def save_weekly_scheduler(data: Dict[str, Any]) -> None:
+
+    """Persist Weekly Strangle scheduler settings to disk."""
+
+    try:
+
+        with open(WEEKLY_SCHEDULER_FILE, "w", encoding="utf-8") as f:
+
+            json.dump(data, f, indent=2)
+
+    except Exception as exc:
+
+        logger.error("Could not write weekly scheduler config: %s", exc)
+
+
+def get_next_weekly_friday_schedule(now_utc: Optional[datetime] = None) -> Dict[str, Any]:
+
+    """Compute next Friday 23:30:00 IST entry timestamp and remaining countdown."""
+
+    if now_utc is None:
+
+        now_utc = datetime.now(timezone.utc)
+
+    now_ist = now_utc + timedelta(hours=5, minutes=30)
+
+    wsched = load_weekly_scheduler()
+
+    iso_year, iso_week, _ = now_ist.isocalendar()
+
+    current_week_id = f"{iso_year}-W{iso_week:02d}"
+
+    days_ahead = (4 - now_ist.weekday()) % 7
+
+    candidate = now_ist.replace(hour=23, minute=30, second=0, microsecond=0) + timedelta(days=days_ahead)
+
+    already_done_this_week = wsched.get("last_executed_week") == current_week_id
+
+    if candidate <= now_ist or already_done_this_week:
+
+        if days_ahead == 0 or already_done_this_week:
+
+            days_to_next = (4 - now_ist.weekday()) % 7
+
+            if days_to_next == 0:
+
+                days_to_next = 7
+
+            candidate = now_ist.replace(hour=23, minute=30, second=0, microsecond=0) + timedelta(days=days_to_next)
+
+    diff_sec = max(0, int((candidate - now_ist).total_seconds()))
+
+    days = diff_sec // 86400
+
+    hours = (diff_sec % 86400) // 3600
+
+    minutes = (diff_sec % 3600) // 60
+
+    return {
+
+        "current_ist": now_ist.strftime("%A, %d-%b-%Y %H:%M:%S IST"),
+
+        "datetime_ist": candidate.strftime("%A, %d-%b-%Y @ 23:30:00 IST"),
+
+        "date_str": candidate.strftime("%d-%b-%Y"),
+
+        "current_week_id": current_week_id,
+
+        "already_done_this_week": already_done_this_week,
+
+        "remaining_seconds": diff_sec,
+
+        "remaining_human": f"{days}d {hours}h {minutes}m",
+
+    }
+
+
+
+
+
 STRANGLE_SCHEDULER_FILE = os.path.join(os.path.dirname(__file__), ".strangle_scheduler.json")
 
 
@@ -3995,6 +4592,51 @@ def run_strategy_monitor_daemon():
 
 
 
+            # 1b. Automated Weekly Friday 23:30 IST Strangle Scheduler (ATR(7) < 4.0% + No Wed/Thu Re-entry)
+            if now_ts - last_sched_check >= 15.0:
+                last_sched_check = now_ts
+                try:
+                    wsched = load_weekly_scheduler()
+                    if wsched.get("enabled"):
+                        all_groups = load_server_strategy_groups()
+                        has_active_weekly = any(g.get("status") == "MONITORING" and g.get("strategy_type") == "WEEKLY_STRANGLE" for g in all_groups)
+                        if not has_active_weekly:
+                            now_ist = datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)
+                            # Strictly Friday (weekday == 4) 23:30 - 23:59 IST; never re-enter on Tue/Wed/Thu
+                            if now_ist.weekday() == 4 and now_ist.hour == 23 and now_ist.minute >= 30:
+                                iso_y, iso_w, _ = now_ist.isocalendar()
+                                week_id = f"{iso_y}-W{iso_w:02d}"
+                                if wsched.get("last_executed_week") != week_id:
+                                    w_creds = load_persistent_credentials()
+                                    if w_creds and w_creds.get("api_key") and w_creds.get("api_secret"):
+                                        if STRANGLE_EXECUTION_LOCK.acquire(blocking=False):
+                                            try:
+                                                env_w = w_creds.get("environment", "india")
+                                                atr_info = fetch_btc_atr7_pct(env_w, threshold=float(wsched.get("atr_max", 4.0)))
+                                                wsched["last_atr7_pct"] = atr_info["atr7_pct"]
+                                                if not atr_info["atr7_pass"]:
+                                                    wsched["last_executed_week"] = week_id
+                                                    wsched["last_status"] = f"SKIPPED_HIGH_ATR ({atr_info['atr7_pct']}%)"
+                                                    save_weekly_scheduler(wsched)
+                                                    logger.info("⛔ Weekly Friday 23:30 IST SKIPPED: ATR(7)=%.2f%% >= %.1f%% for %s", atr_info["atr7_pct"], float(wsched.get("atr_max", 4.0)), week_id)
+                                                else:
+                                                    res_w = execute_weekly_strangle_order(
+                                                        env_w,
+                                                        w_creds.get("api_key"),
+                                                        w_creds.get("api_secret"),
+                                                        lots=int(wsched.get("lots", 25)),
+                                                        tp_pct=float(wsched.get("tp_pct", 0.60)),
+                                                        sl_mult=float(wsched.get("sl_mult", 3.0)),
+                                                    )
+                                                    wsched["last_executed_week"] = week_id
+                                                    wsched["last_status"] = f"DEPLOYED ({res_w.get('group', {}).get('id')})"
+                                                    save_weekly_scheduler(wsched)
+                                                    logger.info("✅ Weekly Friday 23:30 IST Deployed for %s! Group: %s", week_id, res_w.get("group", {}).get("id"))
+                                            finally:
+                                                STRANGLE_EXECUTION_LOCK.release()
+                except Exception as w_err:
+                    logger.debug("Weekly scheduler loop error: %s", w_err)
+
             # 1. Automated Monthly Strangle Saturday IST Scheduler (DISABLED — removed from terminal)
             if False and now_ts - last_sched_check >= 15.0:
 
@@ -4375,6 +5017,14 @@ def run_strategy_monitor_daemon():
 
                 # Guard against partial stop-out on Delta Exchange
                 if 0 < matched_count < len(grp_legs):
+                    if grp.get("surviving_leg_hold"):
+                        if not grp.get("surviving_leg_mode"):
+                            grp["surviving_leg_mode"] = True
+                            grp["target"] = 999999.0
+                            grp["notes"] = f"{grp.get('notes', '')} · Surviving Leg Holding to Expiry"
+                            dirty = True
+                            logger.info("🛡️ Weekly Strangle '%s': 1 leg hit 3x SL. Holding surviving leg to Friday expiry!", grp.get("name"))
+                        continue
                     logger.warning("🚨 Partial strangle detected for '%s'! One leg was stopped out on Delta Exchange. Closing remaining unhedged leg(s) immediately to protect capital!", grp.get("name"))
                     dummy_state = {"environment": env, "api_key": key, "api_secret": secret, "tdx_client": None}
                     for leg in grp_legs:
@@ -5105,6 +5755,123 @@ def api_save_strangle_default_lots():
 
 
 
+
+
+@app.get("/api/strategy/weekly-strangle/preview")
+def api_weekly_strangle_preview():
+    """Fetch live ATR(7)%, OTM-1 Weekly Call/Put strikes, 60% TP / 3x SL math, and Friday 23:30 IST countdown."""
+    state = get_browser_state()
+    env = state.get("environment") or "india"
+    wsched = load_weekly_scheduler()
+    lots_param = request.args.get("lots")
+    lots = max(1, int(safe_float(lots_param, wsched.get("lots", 25)))) if lots_param else int(wsched.get("lots", 25))
+    try:
+        atr_data = fetch_btc_atr7_pct(env, threshold=float(wsched.get("atr_max", 4.0)))
+    except Exception as exc:
+        atr_data = {"ok": False, "error": str(exc), "atr7_pct": None, "atr7_pass": False, "threshold": float(wsched.get("atr_max", 4.0)), "status": "ERROR"}
+    try:
+        selection = select_weekly_strangle_strikes(env)
+        math_data = calculate_weekly_strangle_math(
+            selection["call"]["mark"],
+            selection["put"]["mark"],
+            lots=lots,
+            tp_pct=float(wsched.get("tp_pct", 0.60)),
+            sl_mult=float(wsched.get("sl_mult", 3.0)),
+        )
+    except Exception as exc:
+        selection = None
+        math_data = None
+        if atr_data.get("ok"):
+            atr_data["selection_error"] = str(exc)
+    with GROUPS_LOCK:
+        groups = load_server_strategy_groups()
+    active_weekly = next((g for g in groups if g.get("strategy_type") == "WEEKLY_STRANGLE" and g.get("status") == "MONITORING"), None)
+    return jsonify(
+        ok=True,
+        atr7=atr_data,
+        selection=selection,
+        math=math_data,
+        next_entry=get_next_weekly_friday_schedule(),
+        scheduler=wsched,
+        has_active_trade=bool(active_weekly),
+        active_trade=active_weekly,
+    )
+
+
+@app.route("/api/strategy/weekly-strangle/scheduler", methods=["GET", "POST"])
+def api_weekly_strangle_scheduler():
+    """Inspect or configure automated Friday 23:30 IST Weekly Strangle scheduler."""
+    wsched = load_weekly_scheduler()
+    if request.method == "POST":
+        data = request.get_json(silent=True) or {}
+        if "enabled" in data:
+            wsched["enabled"] = bool(data["enabled"])
+        if "lots" in data:
+            wsched["lots"] = max(1, int(safe_float(data["lots"], 25)))
+        if "tp_pct" in data:
+            wsched["tp_pct"] = max(0.10, min(0.95, float(safe_float(data["tp_pct"], 0.60))))
+        if "sl_mult" in data:
+            wsched["sl_mult"] = max(1.5, min(5.0, float(safe_float(data["sl_mult"], 3.0))))
+        if "atr_max" in data:
+            wsched["atr_max"] = max(1.0, min(15.0, float(safe_float(data["atr_max"], 4.0))))
+        save_weekly_scheduler(wsched)
+        return jsonify(ok=True, scheduler=wsched)
+    with GROUPS_LOCK:
+        groups = load_server_strategy_groups()
+    active_weekly = next((g for g in groups if g.get("strategy_type") == "WEEKLY_STRANGLE" and g.get("status") == "MONITORING"), None)
+    return jsonify(ok=True, scheduler=wsched, has_active_trade=bool(active_weekly), active_trade=active_weekly)
+
+
+@app.post("/api/strategy/weekly-strangle/execute")
+def api_weekly_strangle_execute():
+    """1-click manual execution of Weekly BTC Strangle (checks Golden Rule & ATR(7) < 4.0%)."""
+    state = get_browser_state()
+    if not state["api_key"] or not state["api_secret"]:
+        return jsonify(error="API key and secret required."), 401
+    data = request.get_json(silent=True) or {}
+    wsched = load_weekly_scheduler()
+    lots = max(1, int(safe_float(data.get("lots"), wsched.get("lots", 25))))
+    force_atr = bool(data.get("force_atr", False))
+    with GROUPS_LOCK:
+        groups = load_server_strategy_groups()
+    active_weekly = next((g for g in groups if g.get("strategy_type") == "WEEKLY_STRANGLE" and g.get("status") == "MONITORING"), None)
+    if active_weekly:
+        return jsonify(error=f"Golden Rule Active: '{active_weekly.get('name')}' is already live!"), 400
+    env = state.get("environment") or "india"
+    atr_info = fetch_btc_atr7_pct(env, threshold=float(wsched.get("atr_max", 4.0)))
+    if not atr_info["atr7_pass"] and not force_atr:
+        return jsonify(error=f"ATR(7) = {atr_info['atr7_pct']}% >= {atr_info['threshold']}% (High Volatility Skip). Pass force_atr=true to override.", atr7=atr_info), 400
+    if not STRANGLE_EXECUTION_LOCK.acquire(blocking=False):
+        return jsonify(error="Weekly Strangle execution already in progress."), 409
+    try:
+        res = execute_weekly_strangle_order(
+            env,
+            state["api_key"],
+            state["api_secret"],
+            lots=lots,
+            tp_pct=float(wsched.get("tp_pct", 0.60)),
+            sl_mult=float(wsched.get("sl_mult", 3.0)),
+        )
+        now_ist = datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)
+        iso_y, iso_w, _ = now_ist.isocalendar()
+        wsched["last_executed_week"] = f"{iso_y}-W{iso_w:02d}"
+        wsched["last_status"] = f"MANUAL_DEPLOY ({res.get('group', {}).get('id')})"
+        wsched["last_atr7_pct"] = atr_info["atr7_pct"]
+        save_weekly_scheduler(wsched)
+        return jsonify(res)
+    finally:
+        STRANGLE_EXECUTION_LOCK.release()
+
+
+@app.post("/api/strategy/weekly-strangle/save-default-lots")
+def api_save_weekly_default_lots():
+    """Save user's preferred default Weekly Strangle lot size permanently."""
+    data = request.get_json(silent=True) or {}
+    lots = max(1, int(safe_float(data.get("lots", 25), 25)))
+    wsched = load_weekly_scheduler()
+    wsched["lots"] = lots
+    save_weekly_scheduler(wsched)
+    return jsonify(ok=True, lots=lots, scheduler=wsched)
 
 
 if __name__ == "__main__":
