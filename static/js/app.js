@@ -1216,16 +1216,8 @@
       refreshPositions();
 
 
-      // Sync multi-leg strategy groups across devices every 2 cycles (2s)
-
-
-      if (state.scanCycles % 2 === 0) {
-
-
-        syncStrategyGroups();
-
-
-      }
+      // Sync multi-leg strategy groups every second
+      syncStrategyGroups();
 
 
     }, 1000);
@@ -9085,7 +9077,7 @@
     refreshHistory();
 
 
-    setInterval(refreshHistory, 10000);
+    setInterval(refreshHistory, 3000);
 
 
   }
@@ -9150,6 +9142,7 @@
 
     let lastAtrPass = false;
     let lastAtrVal = null;
+    let weeklyFetching = false;
 
     function syncLotUI(lots) {
       const n = Math.max(1, parseInt(lots || 25, 10) || 25);
@@ -9160,6 +9153,8 @@
     }
 
     async function fetchWeeklyPreview() {
+      if (weeklyFetching) return;
+      weeklyFetching = true;
       try {
         const lots = Math.max(1, parseInt((wEl.lotsInput && wEl.lotsInput.value) || 25, 10) || 25);
         const res = await fetch(`/api/strategy/weekly-strangle/preview?lots=${lots}`);
@@ -9250,6 +9245,8 @@
         }
       } catch (err) {
         console.debug('Weekly preview error:', err);
+      } finally {
+        weeklyFetching = false;
       }
     }
 
@@ -9350,7 +9347,7 @@
       })
       .finally(() => {
         fetchWeeklyPreview();
-        setInterval(fetchWeeklyPreview, 15000);
+        setInterval(fetchWeeklyPreview, 1000);
       });
   }
 
