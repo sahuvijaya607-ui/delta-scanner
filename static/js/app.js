@@ -4943,10 +4943,10 @@
               <div class="group-thresholds-box">
 
 
-                <span class="threshold-target">TARGET: +$${g.target.toFixed(2)}</span>
+                <span class="threshold-target">${g.target >= 999999 ? 'TP: Hold Expiry' : `TP: +$${g.target.toFixed(2)}`}</span>
 
 
-                <span class="threshold-sl">SL: -$${g.stopLoss.toFixed(2)}</span>
+                <span class="threshold-sl">${g.stopLoss >= 999999 ? 'SL: 3.0x Per-Leg (Double Guard)' : `SL: -$${g.stopLoss.toFixed(2)}`}</span>
 
 
               </div>
@@ -4962,7 +4962,7 @@
               (g.native_sl_call || g.native_sl_put)
                 ? `
                 <div class="group-native-sl-row font-mono" style="margin-top: 6px; font-size: 11px; color: #ff5252; background: rgba(255, 82, 82, 0.08); padding: 4px 8px; border-radius: 4px; border: 1px solid rgba(255, 82, 82, 0.2); display: flex; justify-content: space-between; align-items: center;">
-                  <span>🛡️ DELTA HARD SL (2.0x):</span>
+                  <span>🛡️ DELTA HARD SL (${g.strategy_type === 'WEEKLY_STRANGLE' ? '3.0x' : '2.0x'}):</span>
                   <span>Call: $${g.native_sl_call || '-'} | Put: $${g.native_sl_put || '-'}</span>
                 </div>
                 `
@@ -9178,6 +9178,18 @@
               wEl.atrBadge.classList.toggle('badge-atr-skip', !lastAtrPass);
             } else {
               wEl.atrBadge.textContent = '📊 ATR(7): ERROR';
+            }
+          }
+          if (wEl.deployBtn) {
+            if (!lastAtrPass && lastAtrVal != null) {
+              wEl.deployBtn.disabled = true;
+              wEl.deployBtn.innerHTML = `⛔ BLOCKED: ATR(7) = ${lastAtrVal}% (&gt;= 4.0% SKIP)`;
+            } else if (d.has_active_trade) {
+              wEl.deployBtn.disabled = true;
+              wEl.deployBtn.innerHTML = '🔒 TRADE LIVE (1/WEEK RULE)';
+            } else {
+              wEl.deployBtn.disabled = false;
+              wEl.deployBtn.innerHTML = '<span class="btn-icon">⚡</span> 1-CLICK DEPLOY WEEKLY STRANGLE';
             }
           }
         }
