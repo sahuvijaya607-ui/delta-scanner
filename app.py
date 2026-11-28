@@ -3139,9 +3139,28 @@ def save_server_strategy_groups(groups: List[Dict[str, Any]]) -> None:
 
 
 
+_ATR7_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None, "env": None, "threshold": None}
+
+
 def fetch_btc_atr7_pct(environment: str = "india", threshold: float = 4.0) -> Dict[str, Any]:
 
-    """Compute 7-day Average True Range % from completed BTCUSD daily candles (zero lookahead)."""
+    """Compute 7-day Average True Range % from completed BTCUSD daily candles (zero lookahead, 5m cached)."""
+
+    now_ts = time.time()
+
+    if (
+
+        _ATR7_CACHE["data"] is not None
+
+        and _ATR7_CACHE["env"] == environment
+
+        and _ATR7_CACHE["threshold"] == threshold
+
+        and (now_ts - _ATR7_CACHE["ts"]) < 300.0
+
+    ):
+
+        return _ATR7_CACHE["data"]
 
     client = DeltaRESTClient(environment)
 
@@ -3211,7 +3230,7 @@ def fetch_btc_atr7_pct(environment: str = "india", threshold: float = 4.0) -> Di
 
     atr7_pct = round(sum(last_7) / len(last_7), 2)
 
-    return {
+    result = {
 
         "ok": True,
 
@@ -3230,6 +3249,16 @@ def fetch_btc_atr7_pct(environment: str = "india", threshold: float = 4.0) -> Di
         "daily_tr_pcts": [round(x, 2) for x in last_7],
 
     }
+
+    _ATR7_CACHE["ts"] = time.time()
+
+    _ATR7_CACHE["env"] = environment
+
+    _ATR7_CACHE["threshold"] = threshold
+
+    _ATR7_CACHE["data"] = result
+
+    return result
 
 
 
@@ -3730,6 +3759,8 @@ def get_next_weekly_friday_schedule(now_utc: Optional[datetime] = None) -> Dict[
 
     minutes = (diff_sec % 3600) // 60
 
+    secs = diff_sec % 60
+
     return {
 
         "current_ist": now_ist.strftime("%A, %d-%b-%Y %H:%M:%S IST"),
@@ -3744,7 +3775,7 @@ def get_next_weekly_friday_schedule(now_utc: Optional[datetime] = None) -> Dict[
 
         "remaining_seconds": diff_sec,
 
-        "remaining_human": f"{days}d {hours}h {minutes}m",
+        "remaining_human": f"{days}d {hours}h {minutes}m {secs:02d}s",
 
     }
 
