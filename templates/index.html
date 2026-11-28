@@ -888,7 +888,150 @@
 
 
 
-      <!-- Monthly Strangle Panel removed by user request (replaced by Weekly Friday-Only research) -->
+      <!-- Panel 2: BTC Weekly Friday-Only Strangle (ATR(7) < 4.0%) -->
+      <article class="panel strangle-strategy-panel" id="weeklyStranglePanel">
+        <div class="panel-header">
+          <div class="panel-title-box">
+            <span class="panel-icon">📅</span>
+            <h3 class="panel-title">BTC WEEKLY FRIDAY STRANGLE (ATR &lt; 4%)</h3>
+          </div>
+          <div class="strangle-header-badges">
+            <span class="badge-track-record">🏆 62.0% WR · 17.7% MAX DD · REAL DATA</span>
+            <span class="badge-scheduler font-mono" id="weeklyAtrBadge">📊 ATR(7): --%</span>
+            <span class="badge-scheduler font-mono" id="weeklySchedulerBadge">⏰ SCHEDULER: OFF</span>
+          </div>
+        </div>
+
+        <div class="strangle-body">
+          <!-- Next Friday 23:30 IST Schedule Bar -->
+          <div class="next-strangle-schedule-bar font-mono" id="weeklyScheduleBar">
+            <div class="schedule-bar-left">
+              <span class="schedule-bar-icon">⏰</span>
+              <span class="schedule-bar-label">NEXT FRIDAY ENTRY:</span>
+              <span class="schedule-bar-date" id="weeklyNextDateTime">Friday @ 23:30:00 IST</span>
+            </div>
+            <div class="schedule-bar-right">
+              <span class="schedule-countdown-badge" id="weeklyNextCountdown">⏳ --</span>
+            </div>
+          </div>
+
+          <!-- Rulebook Summary -->
+          <div class="strangle-description-bar">
+            <strong>RULEBOOK:</strong> Sirf <strong>Friday 23:30 IST</strong> entry (No Wed/Thu re-entry) · <strong>ATR(7) &lt; 4.0%</strong> filter · <strong>OTM-1 Call + Put</strong> · <strong>60% Combined TP</strong> · <strong>3.0x Per-Leg SL</strong> (Surviving leg holds to expiry).
+          </div>
+
+          <!-- Sizing & Scheduler Controls -->
+          <div class="strangle-config-grid">
+            <div class="input-group">
+              <div class="lots-label-row">
+                <label for="weeklyLotsInput">LOT SIZING (1 LOT = 0.001 BTC)</label>
+                <span class="saved-lot-badge font-mono" id="weeklySavedLotBadge" style="display:none;">💾 SAVED: 25 LOTS</span>
+              </div>
+              <div class="strangle-lots-wrapper">
+                <input type="number" id="weeklyLotsInput" min="1" step="1" value="25" class="font-mono">
+                <div class="strangle-quick-lots" id="weeklyQuickLots">
+                  <button type="button" class="btn-quick-lot active" data-wlot="25">25</button>
+                  <button type="button" class="btn-quick-lot" data-wlot="50">50</button>
+                  <button type="button" class="btn-quick-lot" data-wlot="100">100</button>
+                </div>
+                <button type="button" class="btn-save-lots" id="weeklySaveLotsBtn" title="Save Weekly default lot size">
+                  💾 SAVE LOT
+                </button>
+              </div>
+              <span class="input-subnote" id="weeklyBtcSizeNote">Position Size: 0.025 BTC per leg</span>
+            </div>
+
+            <div class="strangle-scheduler-box">
+              <div class="scheduler-label-group">
+                <label>FRIDAY 23:30 IST AUTO-SCHEDULER</label>
+                <span class="scheduler-subnote" id="weeklySchedulerNote">Strict 1 trade/week · Auto-skips if ATR(7) &gt;= 4.0%</span>
+              </div>
+              <div class="scheduler-toggle-wrap">
+                <label class="toggle-switch">
+                  <input type="checkbox" id="weeklySchedulerToggle">
+                  <span class="slider round"></span>
+                </label>
+                <span class="scheduler-status-text font-mono" id="weeklySchedulerStatusText">DISABLED</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Live OTM-1 Strikes Preview -->
+          <div class="strangle-strikes-container">
+            <div class="strangle-leg-card strangle-leg-call">
+              <div class="leg-card-header">
+                <span class="leg-tag-call">SELL CALL (OTM-1)</span>
+                <span class="leg-dist font-mono" id="weeklyCallDist">+0.0% OTM</span>
+              </div>
+              <div class="leg-symbol font-mono" id="weeklyCallSymbol">C-BTC-XXXXXX</div>
+              <div class="leg-metrics-row">
+                <div class="leg-metric">
+                  <span class="metric-lbl">MARK PREM:</span>
+                  <span class="metric-val font-mono" id="weeklyCallMark">$0.00</span>
+                </div>
+                <div class="leg-metric">
+                  <span class="metric-lbl">3x NATIVE SL:</span>
+                  <span class="metric-val font-mono pnl-negative" id="weeklyCallSl">$0.0</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="strangle-leg-card strangle-leg-put">
+              <div class="leg-card-header">
+                <span class="leg-tag-put">SELL PUT (OTM-1)</span>
+                <span class="leg-dist font-mono" id="weeklyPutDist">-0.0% OTM</span>
+              </div>
+              <div class="leg-symbol font-mono" id="weeklyPutSymbol">P-BTC-XXXXXX</div>
+              <div class="leg-metrics-row">
+                <div class="leg-metric">
+                  <span class="metric-lbl">MARK PREM:</span>
+                  <span class="metric-val font-mono" id="weeklyPutMark">$0.00</span>
+                </div>
+                <div class="leg-metric">
+                  <span class="metric-lbl">3x NATIVE SL:</span>
+                  <span class="metric-val font-mono pnl-negative" id="weeklyPutSl">$0.0</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Math Strip -->
+          <div class="strangle-math-strip">
+            <div class="math-box">
+              <span class="math-lbl">WEEKLY EXPIRY</span>
+              <span class="math-val font-mono" id="weeklyExpiryVal">--</span>
+            </div>
+            <div class="math-box">
+              <span class="math-lbl">COMBINED CREDIT</span>
+              <span class="math-val font-mono pnl-positive" id="weeklyTotalCreditVal">$0.00</span>
+            </div>
+            <div class="math-box">
+              <span class="math-lbl">TARGET PROFIT (60% TP)</span>
+              <span class="math-val font-mono pnl-positive" id="weeklyTpVal">+$0.00</span>
+            </div>
+            <div class="math-box">
+              <span class="math-lbl">PER-LEG SL / SURVIVING</span>
+              <span class="math-val font-mono" id="weeklySlRuleVal">3.0x · Hold Expiry</span>
+            </div>
+          </div>
+
+          <!-- Active Trade Alert -->
+          <div class="strangle-active-alert" id="weeklyActiveAlert" style="display: none;">
+            <span class="alert-icon">🛡️</span>
+            <div class="alert-text" id="weeklyActiveAlertText">Weekly Strangle is currently live and monitored 24/7.</div>
+          </div>
+
+          <!-- Action Buttons -->
+          <div class="strangle-actions-row">
+            <button class="btn btn-strangle-deploy" id="weeklyDeployBtn">
+              <span class="btn-icon">⚡</span> 1-CLICK DEPLOY WEEKLY STRANGLE
+            </button>
+            <button class="btn btn-secondary" id="weeklyRefreshBtn">
+              <span class="btn-icon">🔄</span> REFRESH WEEKLY
+            </button>
+          </div>
+        </div>
+      </article>
 
 
 
