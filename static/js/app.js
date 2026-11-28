@@ -9070,7 +9070,10 @@
 
 
 
-    // Monthly Strangle panel removed from terminal UI (polling disabled)
+    // Weekly Friday-Only Strangle panel initialization & 15s refresh
+    if (typeof initWeeklyStranglePanel === 'function') {
+      initWeeklyStranglePanel();
+    }
 
 
 
@@ -9108,6 +9111,235 @@
 
   }
 
+
+  // ============================================================================
+  // Weekly Friday-Only Strangle (ATR(7) < 4.0%) UI Controller
+  // ============================================================================
+  function initWeeklyStranglePanel() {
+    const panel = document.getElementById('weeklyStranglePanel');
+    if (!panel) return;
+
+    const wEl = {
+      atrBadge: document.getElementById('weeklyAtrBadge'),
+      schedBadge: document.getElementById('weeklySchedulerBadge'),
+      nextDate: document.getElementById('weeklyNextDateTime'),
+      nextCd: document.getElementById('weeklyNextCountdown'),
+      lotsInput: document.getElementById('weeklyLotsInput'),
+      savedLotBadge: document.getElementById('weeklySavedLotBadge'),
+      btcSizeNote: document.getElementById('weeklyBtcSizeNote'),
+      saveLotsBtn: document.getElementById('weeklySaveLotsBtn'),
+      schedToggle: document.getElementById('weeklySchedulerToggle'),
+      schedText: document.getElementById('weeklySchedulerStatusText'),
+      schedNote: document.getElementById('weeklySchedulerNote'),
+      callDist: document.getElementById('weeklyCallDist'),
+      callSym: document.getElementById('weeklyCallSymbol'),
+      callMark: document.getElementById('weeklyCallMark'),
+      callSl: document.getElementById('weeklyCallSl'),
+      putDist: document.getElementById('weeklyPutDist'),
+      putSym: document.getElementById('weeklyPutSymbol'),
+      putMark: document.getElementById('weeklyPutMark'),
+      putSl: document.getElementById('weeklyPutSl'),
+      expiryVal: document.getElementById('weeklyExpiryVal'),
+      creditVal: document.getElementById('weeklyTotalCreditVal'),
+      tpVal: document.getElementById('weeklyTpVal'),
+      activeAlert: document.getElementById('weeklyActiveAlert'),
+      activeAlertText: document.getElementById('weeklyActiveAlertText'),
+      deployBtn: document.getElementById('weeklyDeployBtn'),
+      refreshBtn: document.getElementById('weeklyRefreshBtn'),
+    };
+
+    let lastAtrPass = false;
+    let lastAtrVal = null;
+
+    function syncLotUI(lots) {
+      const n = Math.max(1, parseInt(lots || 25, 10) || 25);
+      if (wEl.btcSizeNote) wEl.btcSizeNote.textContent = `Position Size: ${(n * 0.001).toFixed(3)} BTC per leg`;
+      panel.querySelectorAll('[data-wlot]').forEach((b) => {
+        b.classList.toggle('active', parseInt(b.dataset.wlot, 10) === n);
+      });
+    }
+
+    async function fetchWeeklyPreview() {
+      try {
+        const lots = Math.max(1, parseInt((wEl.lotsInput && wEl.lotsInput.value) || 25, 10) || 25);
+        const res = await fetch(`/api/strategy/weekly-strangle/preview?lots=${lots}`);
+        const d = await res.json();
+        if (!d || !d.ok) return;
+
+        if (d.atr7) {
+          lastAtrPass = !!d.atr7.atr7_pass;
+          lastAtrVal = d.atr7.atr7_pct;
+          if (wEl.atrBadge) {
+            if (d.atr7.atr7_pct != null) {
+              wEl.atrBadge.textContent = lastAtrPass
+                ? `✅ ATR(7): ${d.atr7.atr7_pct}% (< 4% PASS)`
+                : `⛔ ATR(7): ${d.atr7.atr7_pct}% (>= 4% SKIP)`;
+              wEl.atrBadge.classList.toggle('badge-scheduler-on', lastAtrPass);
+            } else {
+              wEl.atrBadge.textContent = '📊 ATR(7): ERROR';
+            }
+          }
+        }
+
+        if (d.next_entry) {
+          if (wEl.nextDate) wEl.nextDate.textContent = d.next_entry.datetime_ist || 'Friday @ 23:30:00 IST';
+          if (wEl.nextCd) wEl.nextCd.textContent = `⏳ ${d.next_entry.remaining_human || '--'} remaining`;
+        }
+
+        if (d.scheduler) {
+          const isOn = !!d.scheduler.enabled;
+          if (wEl.schedToggle && wEl.schedToggle.checked !== isOn) wEl.schedToggle.checked = isOn;
+          if (wEl.schedText) {
+            wEl.schedText.textContent = isOn ? 'ACTIVE (FRI 23:30 IST)' : 'DISABLED';
+            wEl.schedText.classList.toggle('active', isOn);
+          }
+          if (wEl.schedBadge) {
+            wEl.schedBadge.textContent = isOn ? '⏰ SCHEDULER: ON' : '⏰ SCHEDULER: OFF';
+            wEl.schedBadge.classList.toggle('badge-scheduler-on', isOn);
+          }
+          if (wEl.savedLotBadge && d.scheduler.lots) {
+            wEl.savedLotBadge.style.display = 'inline-block';
+            wEl.savedLotBadge.textContent = `💾 SAVED: ${d.scheduler.lots} LOTS`;
+          }
+          if (wEl.schedNote && d.scheduler.last_status && d.scheduler.last_status !== 'IDLE') {
+            wEl.schedNote.textContent = `Last: ${d.scheduler.last_status} (${d.scheduler.last_executed_week || ''})`;
+          }
+        }
+
+        if (d.selection) {
+          const c = d.selection.call;
+          const p = d.selection.put;
+          if (wEl.callDist && c) wEl.callDist.textContent = `${c.dist >= 0 ? '+' : ''}${c.dist}% OTM`;
+          if (wEl.callSym && c) wEl.callSym.textContent = c.symbol;
+          if (wEl.callMark && c) wEl.callMark.textContent = `$${Number(c.mark).toFixed(2)}`;
+          if (wEl.putDist && p) wEl.putDist.textContent = `${p.dist}% OTM`;
+          if (wEl.putSym && p) wEl.putSym.textContent = p.symbol;
+          if (wEl.putMark && p) wEl.putMark.textContent = `$${Number(p.mark).toFixed(2)}`;
+          if (wEl.expiryVal) wEl.expiryVal.textContent = `${d.selection.expiry} (${d.selection.dte} DTE)`;
+        }
+
+        if (d.math) {
+          if (wEl.callSl) wEl.callSl.textContent = `$${Number(d.math.call_sl_price).toFixed(1)}`;
+          if (wEl.putSl) wEl.putSl.textContent = `$${Number(d.math.put_sl_price).toFixed(1)}`;
+          if (wEl.creditVal) wEl.creditVal.textContent = `$${Number(d.math.total_credit).toFixed(2)}`;
+          if (wEl.tpVal) wEl.tpVal.textContent = `+$${Number(d.math.tp_dollar).toFixed(2)}`;
+        }
+
+        if (wEl.activeAlert) {
+          if (d.has_active_trade && d.active_trade) {
+            wEl.activeAlert.style.display = 'flex';
+            if (wEl.activeAlertText) {
+              wEl.activeAlertText.textContent = `LIVE: ${d.active_trade.name} | MTM: $${Number(d.active_trade.current_mtm || 0).toFixed(2)} | Target: +$${Number(d.active_trade.target || 0).toFixed(2)}${d.active_trade.surviving_leg_mode ? ' · 🛡️ SURVIVING LEG HOLDING TO EXPIRY' : ''}`;
+            }
+          } else {
+            wEl.activeAlert.style.display = 'none';
+          }
+        }
+      } catch (err) {
+        console.debug('Weekly preview error:', err);
+      }
+    }
+
+    if (wEl.lotsInput) {
+      wEl.lotsInput.addEventListener('input', () => {
+        syncLotUI(wEl.lotsInput.value);
+        fetchWeeklyPreview();
+      });
+    }
+
+    panel.querySelectorAll('[data-wlot]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (wEl.lotsInput) wEl.lotsInput.value = btn.dataset.wlot;
+        syncLotUI(btn.dataset.wlot);
+        fetchWeeklyPreview();
+      });
+    });
+
+    if (wEl.saveLotsBtn) {
+      wEl.saveLotsBtn.addEventListener('click', async () => {
+        const lots = Math.max(1, parseInt((wEl.lotsInput && wEl.lotsInput.value) || 25, 10) || 25);
+        const r = await fetch('/api/strategy/weekly-strangle/save-default-lots', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ lots }),
+        });
+        const j = await r.json();
+        if (j.ok) {
+          showToast(`💾 Weekly default lot saved: ${lots} Lots`, 'success', 3500);
+          fetchWeeklyPreview();
+        }
+      });
+    }
+
+    if (wEl.schedToggle) {
+      wEl.schedToggle.addEventListener('change', async (e) => {
+        const enabled = e.target.checked;
+        const lots = Math.max(1, parseInt((wEl.lotsInput && wEl.lotsInput.value) || 25, 10) || 25);
+        const r = await fetch('/api/strategy/weekly-strangle/scheduler', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled, lots }),
+        });
+        const j = await r.json();
+        if (j.ok) {
+          showToast(enabled ? '✅ Weekly Friday 23:30 IST Scheduler ON' : '⏸️ Weekly Scheduler OFF', 'info', 4000);
+          fetchWeeklyPreview();
+        } else {
+          wEl.schedToggle.checked = !enabled;
+        }
+      });
+    }
+
+    if (wEl.deployBtn) {
+      wEl.deployBtn.addEventListener('click', async () => {
+        const lots = Math.max(1, parseInt((wEl.lotsInput && wEl.lotsInput.value) || 25, 10) || 25);
+        let force_atr = false;
+        if (!lastAtrPass && lastAtrVal != null) {
+          if (!confirm(`⚠️ ATR(7) = ${lastAtrVal}% (>= 4.0% High Volatility).\nRulebook says SKIP this week.\n\nPhir bhi manual deploy karna hai (${lots} Lots)?`)) {
+            return;
+          }
+          force_atr = true;
+        } else if (!confirm(`Deploy Weekly Strangle (${lots} Lots) with 60% TP & 3x Per-Leg Native SL?`)) {
+          return;
+        }
+        wEl.deployBtn.disabled = true;
+        try {
+          const r = await fetch('/api/strategy/weekly-strangle/execute', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ lots, force_atr }),
+          });
+          const j = await r.json();
+          if (j.ok) {
+            showToast(`🎉 Weekly Strangle Deployed! (${lots} Lots)`, 'success', 6000);
+            fetchWeeklyPreview();
+          } else {
+            showToast(`❌ ${j.error || 'Deploy failed'}`, 'error', 6000);
+          }
+        } finally {
+          wEl.deployBtn.disabled = false;
+        }
+      });
+    }
+
+    if (wEl.refreshBtn) {
+      wEl.refreshBtn.addEventListener('click', fetchWeeklyPreview);
+    }
+
+    // Load saved default lot once on init
+    fetch('/api/strategy/weekly-strangle/scheduler')
+      .then((r) => r.json())
+      .then((j) => {
+        if (j && j.scheduler && j.scheduler.lots && wEl.lotsInput) {
+          wEl.lotsInput.value = j.scheduler.lots;
+          syncLotUI(j.scheduler.lots);
+        }
+      })
+      .finally(() => {
+        fetchWeeklyPreview();
+        setInterval(fetchWeeklyPreview, 15000);
+      });
+  }
 
 })();
 
