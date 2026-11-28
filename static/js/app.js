@@ -9175,6 +9175,7 @@
                 ? `✅ ATR(7): ${d.atr7.atr7_pct}% (< 4% PASS)`
                 : `⛔ ATR(7): ${d.atr7.atr7_pct}% (>= 4% SKIP)`;
               wEl.atrBadge.classList.toggle('badge-scheduler-on', lastAtrPass);
+              wEl.atrBadge.classList.toggle('badge-atr-skip', !lastAtrPass);
             } else {
               wEl.atrBadge.textContent = '📊 ATR(7): ERROR';
             }
