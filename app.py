@@ -5045,6 +5045,43 @@ def run_strategy_monitor_daemon():
 
 
 
+                # Layer-2 Double Protection: Server-side 3x Per-Leg Backup SL for Weekly Strangle
+                if grp.get("strategy_type") == "WEEKLY_STRANGLE" and not grp.get("surviving_leg_mode") and matched_count == len(grp_legs):
+                    breached_leg = None
+                    for leg in grp_legs:
+                        k1 = f"{leg.get('product_id')}_{leg.get('symbol')}"
+                        m_pos = pos_by_key.get(k1) or pos_by_key.get(str(leg.get('product_id'))) or pos_by_key.get(str(leg.get('symbol')))
+                        if not m_pos:
+                            continue
+                        sym_l = str(leg.get("symbol", ""))
+                        leg_sl_px = safe_float(grp.get("native_sl_call")) if sym_l.startswith("C-") else safe_float(grp.get("native_sl_put"))
+                        if leg_sl_px <= 0:
+                            leg_sl_px = safe_float(leg.get("entry_price")) * 3.0
+                        if leg_sl_px > 0 and m_pos["mark_price"] >= leg_sl_px:
+                            breached_leg = (leg, m_pos, leg_sl_px)
+                            break
+                    if breached_leg:
+                        b_leg, b_pos, b_sl = breached_leg
+                        logger.warning("🛡️ LAYER-2 BACKUP SL: %s mark=$%.2f >= 3x SL=$%.1f! Closing breached leg only & holding surviving leg.", b_leg.get("symbol"), b_pos["mark_price"], b_sl)
+                        try:
+                            client.authenticated_request("POST", "/v2/orders", body={
+                                "product_id": int(b_leg["product_id"]),
+                                "size": abs(int(safe_float(b_pos["size"]))),
+                                "side": "buy" if safe_float(b_pos["size"]) < 0 else "sell",
+                                "order_type": "market_order",
+                                "reduce_only": True,
+                                "time_in_force": "ioc",
+                                "client_order_id": f"wk-l2sl-{secrets.token_hex(4)}",
+                            })
+                            cancel_delta_orders_for_strategy_group(env, key, secret, [b_leg])
+                            grp["surviving_leg_mode"] = True
+                            grp["target"] = 999999.0
+                            grp["notes"] = f"{grp.get('notes', '')} · L2 Backup SL closed {b_leg.get('symbol')} (Surviving Leg Hold)"
+                            dirty = True
+                        except Exception as l2_err:
+                            logger.error("Layer-2 backup SL close error for %s: %s", b_leg.get("symbol"), l2_err)
+                        continue
+
                 # Guard against partial stop-out on Delta Exchange
                 if 0 < matched_count < len(grp_legs):
                     if grp.get("surviving_leg_hold"):
@@ -5868,8 +5905,8 @@ def api_weekly_strangle_execute():
         return jsonify(error=f"Golden Rule Active: '{active_weekly.get('name')}' is already live!"), 400
     env = state.get("environment") or "india"
     atr_info = fetch_btc_atr7_pct(env, threshold=float(wsched.get("atr_max", 4.0)))
-    if not atr_info["atr7_pass"] and not force_atr:
-        return jsonify(error=f"ATR(7) = {atr_info['atr7_pct']}% >= {atr_info['threshold']}% (High Volatility Skip). Pass force_atr=true to override.", atr7=atr_info), 400
+    if not atr_info["atr7_pass"]:
+        return jsonify(error=f"BLOCKED: ATR(7) = {atr_info['atr7_pct']}% >= {atr_info['threshold']}% (High Volatility Skip Rule).", atr7=atr_info), 400
     if not STRANGLE_EXECUTION_LOCK.acquire(blocking=False):
         return jsonify(error="Weekly Strangle execution already in progress."), 409
     try:
