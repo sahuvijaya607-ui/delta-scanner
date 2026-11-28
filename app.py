@@ -2950,9 +2950,7 @@ def reconcile_open_strangle_positions() -> List[Dict[str, Any]]:
 
 
 
-                    if dte < 20:
-
-                        logger.info("Excluding weekly/short-term position pair %s & %s (DTE=%d) from Monthly Strangle reconciliation.", c_sym, p_sym, dte)
+                    if not (4 <= dte <= 10):
 
                         continue
 
@@ -2964,29 +2962,27 @@ def reconcile_open_strangle_positions() -> List[Dict[str, Any]]:
 
                     p_entry = safe_float(p.get("entry_price"))
 
-                    total_credit = round((c_entry + p_entry) * (lots * 0.001), 2)
+                    math_w = calculate_weekly_strangle_math(c_entry, p_entry, lots=lots, tp_pct=0.60, sl_mult=3.0)
 
-                    tp = round(total_credit * 0.20, 2)
+                    c_sl = math_w["call_sl_price"]
 
-                    sl = round(tp * 2.0, 2)
+                    p_sl = math_w["put_sl_price"]
 
-                    hard_cap = round(lots * 1.50, 2)
-
-                    final_sl = round(min(hard_cap, sl), 2)
-
-                    c_sl = round(c_entry * 2.0, 1)
-                    p_sl = round(p_entry * 2.0, 1)
-                    group_id = f"grp_strangle_{int(time.time() * 1000)}"
+                    group_id = f"grp_weekly_{int(time.time() * 1000)}"
 
                     reconciled_group = {
 
                         "id": group_id,
 
-                        "name": f"BTC Monthly Strangle ({lots} Lots)",
+                        "name": f"BTC Weekly Friday Strangle ({lots} Lots)",
 
-                        "strategy_type": "MONTHLY_STRANGLE",
+                        "strategy_type": "WEEKLY_STRANGLE",
 
                         "lots": lots,
+
+                        "surviving_leg_hold": True,
+
+                        "surviving_leg_mode": False,
 
                         "positions": [
 
@@ -3020,11 +3016,11 @@ def reconcile_open_strangle_positions() -> List[Dict[str, Any]]:
 
                         ],
 
-                        "target": tp,
+                        "target": math_w["tp_dollar"],
 
-                        "stopLoss": final_sl,
+                        "stopLoss": 999999.0,
 
-                        "total_credit": total_credit,
+                        "total_credit": math_w["total_credit"],
 
                         "status": "MONITORING",
 
@@ -3034,20 +3030,20 @@ def reconcile_open_strangle_positions() -> List[Dict[str, Any]]:
 
                         "created_at": datetime.now(timezone.utc).isoformat(),
 
-                        "notes": f"Auto-Reconciled Strangle {lots} Lots · Target TP: +${tp} | Dynamic SL: -${final_sl}",
+                        "notes": f"Auto-Reconciled Weekly Strangle {lots} Lots · 60% TP: +${math_w['tp_dollar']} | 3x SL: C@{c_sl} P@{p_sl}",
 
                     }
 
                     # Ensure native sleep-safe stop loss is active on Delta Exchange
                     try:
-                        c_qty = abs(int(safe_float(c.get("size", 100))))
-                        p_qty = abs(int(safe_float(p.get("size", 100))))
+                        c_qty = abs(int(safe_float(c.get("size", 25))))
+                        p_qty = abs(int(safe_float(p.get("size", 25))))
                         set_delta_native_bracket_sl(creds["environment"], creds["api_key"], creds["api_secret"], int(c.get("product_id")), c_qty, c_sl)
                         set_delta_native_bracket_sl(creds["environment"], creds["api_key"], creds["api_secret"], int(p.get("product_id")), p_qty, p_sl)
                     except Exception as sl_err:
                         logger.warning("Reconciled group native SL error: %s", sl_err)
 
-                    logger.info("Auto-reconciled genuine Monthly Strangle positions into Strategy Group: %s (Native SL Attached)", reconciled_group["name"])
+                    logger.info("Auto-reconciled Weekly Strangle positions into Strategy Group: %s (Native SL Attached)", reconciled_group["name"])
 
                     return [reconciled_group]
 
@@ -3547,9 +3543,25 @@ def execute_weekly_strangle_order(env: str, key: str, secret: str, lots: int = 2
 
     put_sl_price = math_data["put_sl_price"]
 
-    set_delta_native_bracket_sl(env, key, secret, int(call_leg["product_id"]), int(lots), call_sl_price)
+    call_sl_ok = set_delta_native_bracket_sl(env, key, secret, int(call_leg["product_id"]), int(lots), call_sl_price)
 
-    set_delta_native_bracket_sl(env, key, secret, int(put_leg["product_id"]), int(lots), put_sl_price)
+    if not call_sl_ok:
+
+        call_sl_ok = set_delta_native_bracket_sl(env, key, secret, int(call_leg["product_id"]), int(lots), call_sl_price)
+
+    put_sl_ok = set_delta_native_bracket_sl(env, key, secret, int(put_leg["product_id"]), int(lots), put_sl_price)
+
+    if not put_sl_ok:
+
+        put_sl_ok = set_delta_native_bracket_sl(env, key, secret, int(put_leg["product_id"]), int(lots), put_sl_price)
+
+    sl_warning = None
+
+    if not call_sl_ok or not put_sl_ok:
+
+        sl_warning = f"Native 3x SL attachment failed (Call={call_sl_ok}, Put={put_sl_ok}) — check Delta Stop Orders!"
+
+        logger.critical("🚨 %s", sl_warning)
 
     group_id = f"grp_weekly_{int(time.time() * 1000)}"
 
@@ -3603,7 +3615,7 @@ def execute_weekly_strangle_order(env: str, key: str, secret: str, lots: int = 2
 
     logger.info("Deployed Weekly Friday Strangle: %s | TP: +$%.2f | 3x SL: C@%s P@%s", new_group["name"], math_data["tp_dollar"], call_sl_price, put_sl_price)
 
-    return {"ok": True, "success": True, "group": new_group, "call_order": call_res, "put_order": put_res, "math": math_data, "selection": selection}
+    return {"ok": True, "success": True, "group": new_group, "call_order": call_res, "put_order": put_res, "math": math_data, "selection": selection, "sl_warning": sl_warning}
 
 
 
@@ -3618,15 +3630,15 @@ def load_weekly_scheduler() -> Dict[str, Any]:
 
     default_cfg = {
 
-        "enabled": False,
+        "enabled": os.getenv("WEEKLY_SCHEDULER_ENABLED", "").strip().lower() in ("1", "true", "yes"),
 
-        "lots": 25,
+        "lots": max(1, int(safe_float(os.getenv("WEEKLY_DEFAULT_LOTS", "25"), 25))),
 
         "tp_pct": 0.60,
 
         "sl_mult": 3.0,
 
-        "atr_max": 4.0,
+        "atr_max": float(safe_float(os.getenv("WEEKLY_ATR_MAX", "4.0"), 4.0)),
 
         "last_executed_week": "",
 
@@ -4963,7 +4975,21 @@ def run_strategy_monitor_daemon():
 
                     grp["status"] = "COMPLETED"
 
-                    grp["exit_reason"] = "All positions closed on Delta Exchange (Target Profit Booked)"
+                    last_mtm = safe_float(grp.get("current_mtm"), 0.0)
+
+                    was_surviving = bool(grp.get("surviving_leg_mode"))
+
+                    if was_surviving:
+
+                        grp["exit_reason"] = "Surviving leg closed / expired on Delta Exchange"
+
+                    elif last_mtm >= 0:
+
+                        grp["exit_reason"] = "All positions closed on Delta Exchange (Target Profit Booked)"
+
+                    else:
+
+                        grp["exit_reason"] = "All positions closed on Delta Exchange (Stop-Loss / Manual Exit)"
 
                     dirty = True
 
@@ -4973,25 +4999,29 @@ def run_strategy_monitor_daemon():
 
                         total_qty = sum(abs(int(safe_float(l.get("size")))) for l in grp_legs)
 
-                        tp_val = safe_float(grp.get("target", 19.82))
+                        leg_btc = round((total_qty / max(1, len(grp_legs))) * 0.001, 3)
 
                         dummy_state = {"environment": env, "api_key": key, "api_secret": secret, "tdx_client": None}
+
+                        side_lbl = "EXPIRY/SL EXIT" if (was_surviving or last_mtm < 0) else "PROFIT EXIT"
+
+                        status_lbl = f"{'🛡️' if was_surviving else ('🎯' if last_mtm >= 0 else '🛑')} Closed on Delta (Est. MTM: ${last_mtm:+.2f} USD)"
 
                         add_history_entry(dummy_state, {
 
                             "symbol": f"{grp.get('name')} ({leg_syms})",
 
-                            "side": "PROFIT EXIT",
+                            "side": side_lbl,
 
-                            "quantity": f"{total_qty} Lots (0.10 BTC)",
+                            "quantity": f"{total_qty} Lots ({leg_btc:.3f} BTC/leg)",
 
-                            "price": f"+${tp_val:.2f}",
+                            "price": f"${last_mtm:+.2f}",
 
-                            "realized_profit": round(float(tp_val), 2),
+                            "realized_profit": round(float(last_mtm), 2),
 
-                            "order_type": "strategy_target_exit",
+                            "order_type": "strategy_auto_exit",
 
-                            "status": f"🎯 Target Profit Booked (+${tp_val:.2f} USD)",
+                            "status": status_lbl,
 
                             "time": datetime.now().strftime("%d-%m %H:%M:%S"),
 
@@ -5719,18 +5749,17 @@ def api_set_native_sl():
 def api_spot():
     """Fetch live BTC spot index price from Delta Exchange."""
     state = get_browser_state()
+    env = state.get("environment") or "india"
     try:
-        env = state.get("environment") or "production"
         client = DeltaRESTClient(env, state.get("api_key") or "", state.get("api_secret") or "")
-        tickers = client.authenticated_request("GET", "/v2/tickers") if state.get("api_key") else None
-        if isinstance(tickers, list):
-            for t in tickers:
-                sp = safe_float(t.get("spot_price"))
-                if sp > 0 and "BTC" in str(t.get("symbol")):
-                    return jsonify(connected=True, spot=sp, symbol=t.get("symbol"))
+        t = client.public_get("/v2/tickers/BTCUSD")
+        if isinstance(t, dict):
+            sp = safe_float(t.get("spot_price")) or safe_float(t.get("mark_price")) or safe_float(t.get("close"))
+            if sp > 0:
+                return jsonify(connected=bool(state.get("api_key")), spot=sp, symbol="BTCUSD")
     except Exception as exc:
         logger.debug("api_spot fetch notice: %s", exc)
-    return jsonify(connected=False, spot=72307.7, symbol="BTCUSD")
+    return jsonify(connected=False, spot=0.0, symbol="BTCUSD")
 
 
 @app.post("/api/strategy/monthly-strangle/save-default-lots")
