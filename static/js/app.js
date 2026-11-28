@@ -9070,13 +9070,7 @@
 
 
 
-    // Monthly Strangle initial preview & periodic 10s refresh
-
-
-    fetchStranglePreview();
-
-
-    setInterval(fetchStranglePreview, 10000);
+    // Monthly Strangle panel removed from terminal UI (polling disabled)
 
 
 
