@@ -3155,7 +3155,7 @@ def load_strangle_scheduler() -> Dict[str, Any]:
 
     if not os.path.exists(STRANGLE_SCHEDULER_FILE):
 
-        return {"enabled": True, "lots": 100, "last_executed_date": "", "trade_cycle": 1, "selling_enabled": True, "current_month": "", "month_trade_count": 0}
+        return {"enabled": False, "lots": 100, "last_executed_date": "", "trade_cycle": 1, "selling_enabled": False, "current_month": "", "month_trade_count": 0}
 
     try:
 
@@ -3167,15 +3167,15 @@ def load_strangle_scheduler() -> Dict[str, Any]:
 
                 if "selling_enabled" not in data:
 
-                    data["selling_enabled"] = True
+                    data["selling_enabled"] = False
 
                 return data
 
-            return {"enabled": True, "lots": 100, "selling_enabled": True}
+            return {"enabled": False, "lots": 100, "selling_enabled": False}
 
     except Exception:
 
-        return {"enabled": True, "lots": 100, "last_executed_date": "", "trade_cycle": 1, "selling_enabled": True, "current_month": "", "month_trade_count": 0}
+        return {"enabled": False, "lots": 100, "last_executed_date": "", "trade_cycle": 1, "selling_enabled": False, "current_month": "", "month_trade_count": 0}
 
 
 
@@ -3995,9 +3995,8 @@ def run_strategy_monitor_daemon():
 
 
 
-            # 1. Automated Monthly Strangle Saturday IST Scheduler (Runs 24/7 regardless of active groups)
-
-            if now_ts - last_sched_check >= 15.0:
+            # 1. Automated Monthly Strangle Saturday IST Scheduler (DISABLED — removed from terminal)
+            if False and now_ts - last_sched_check >= 15.0:
 
                 last_sched_check = now_ts
 
