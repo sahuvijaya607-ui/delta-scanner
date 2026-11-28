@@ -5940,6 +5940,16 @@ def api_save_weekly_default_lots():
     return jsonify(ok=True, lots=lots, scheduler=wsched)
 
 
+@app.get("/api/outbound-ip")
+def api_outbound_ip():
+    """Return this server's current outbound public IP address."""
+    try:
+        r = HTTP.get("https://api.ipify.org?format=json", timeout=8)
+        return jsonify(ok=True, ip=r.json().get("ip"))
+    except Exception as exc:
+        return jsonify(ok=False, error=str(exc)), 500
+
+
 if __name__ == "__main__":
 
     app.run(host="0.0.0.0", port=5000, debug=True)
