@@ -2868,6 +2868,10 @@ def reconcile_open_strangle_positions() -> List[Dict[str, Any]]:
 
     try:
 
+        if not load_weekly_scheduler().get("enabled"):
+
+            return []
+
         creds = load_persistent_credentials()
 
         if not creds:
@@ -3140,6 +3144,7 @@ def save_server_strategy_groups(groups: List[Dict[str, Any]]) -> None:
 
 
 _ATR7_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None, "env": None, "threshold": None}
+_WEEKLY_TICKERS_CACHE: Dict[Any, Any] = {}
 
 
 def fetch_btc_atr7_pct(environment: str = "india", threshold: float = 4.0) -> Dict[str, Any]:
@@ -3324,21 +3329,22 @@ def select_weekly_strangle_strikes(environment: str = "india") -> Dict[str, Any]
 
     _, _, chosen_dte, target_expiry = weekly_candidates[0]
 
-    tickers = client.public_get(
-
-        "/v2/tickers",
-
-        {
-
-            "contract_types": "call_options,put_options",
-
-            "underlying_asset_symbols": "BTC",
-
-            "expiry_date": target_expiry,
-
-        },
-
-    )
+    cache_key = (environment, target_expiry)
+    now_t = time.time()
+    cached_t = _WEEKLY_TICKERS_CACHE.get(cache_key)
+    if cached_t and (now_t - cached_t[0]) < 1.0:
+        tickers = cached_t[1]
+    else:
+        tickers = client.public_get(
+            "/v2/tickers",
+            {
+                "contract_types": "call_options,put_options",
+                "underlying_asset_symbols": "BTC",
+                "expiry_date": target_expiry,
+            },
+        )
+        if isinstance(tickers, list) and tickers:
+            _WEEKLY_TICKERS_CACHE[cache_key] = (now_t, tickers)
 
     if not tickers or not isinstance(tickers, list):
 
@@ -4645,9 +4651,14 @@ def run_strategy_monitor_daemon():
                         has_active_weekly = any(g.get("status") == "MONITORING" and g.get("strategy_type") == "WEEKLY_STRANGLE" for g in all_groups)
                         if not has_active_weekly:
                             now_ist = datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)
-                            # Strictly Friday (weekday == 4) 23:30 - 23:59 IST; never re-enter on Tue/Wed/Thu
-                            if now_ist.weekday() == 4 and now_ist.hour == 23 and now_ist.minute >= 30:
-                                iso_y, iso_w, _ = now_ist.isocalendar()
+                            # Friday 23:30-23:59 IST or Saturday 00:00-00:30 IST cold-start grace window (never Tue/Wed/Thu)
+                            in_fri_window = (
+                                (now_ist.weekday() == 4 and now_ist.hour == 23 and now_ist.minute >= 30)
+                                or (now_ist.weekday() == 5 and now_ist.hour == 0 and now_ist.minute <= 30)
+                            )
+                            if in_fri_window:
+                                ref_dt = now_ist - timedelta(hours=1) if now_ist.weekday() == 5 else now_ist
+                                iso_y, iso_w, _ = ref_dt.isocalendar()
                                 week_id = f"{iso_y}-W{iso_w:02d}"
                                 if wsched.get("last_executed_week") != week_id:
                                     w_creds = load_persistent_credentials()
