@@ -5249,6 +5249,11 @@
 
 
 
+      // Server 24/7 daemon is sole executor for WEEKLY_STRANGLE (prevents browser/server double-close)
+      if (group.strategy_type === 'WEEKLY_STRANGLE') {
+        continue;
+      }
+
       // 1. Check Combined Target Profit Trigger
 
 
