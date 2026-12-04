@@ -4935,10 +4935,10 @@
               <div class="group-thresholds-box">
 
 
-                <span class="threshold-target">${g.target >= 999999 ? 'TP: Hold Expiry' : `TP: +$${g.target.toFixed(2)}`}</span>
+                <span class="threshold-target">${Number(g.target || 0) >= 999999 ? 'TP: Hold Expiry' : `TP: +$${Number(g.target || 0).toFixed(2)}`}</span>
 
 
-                <span class="threshold-sl">${g.stopLoss >= 999999 ? 'SL: 3.0x Per-Leg (Double Guard)' : `SL: -$${g.stopLoss.toFixed(2)}`}</span>
+                <span class="threshold-sl">${Number(g.stopLoss || 0) >= 999999 ? 'SL: 3.0x Per-Leg (Double Guard)' : `SL: -$${Number(g.stopLoss || 0).toFixed(2)}`}</span>
 
 
               </div>
@@ -5197,6 +5197,11 @@
 
 
 
+
+      // Server 24/7 daemon is sole executor for WEEKLY_STRANGLE (prevents browser/server double-close or transient delete)
+      if (group.strategy_type === 'WEEKLY_STRANGLE') {
+        continue;
+      }
 
       // If positions are loaded and none of the legs are open on Delta Exchange, trade is COMPLETED!
 
