@@ -3099,7 +3099,7 @@ def load_server_strategy_groups() -> List[Dict[str, Any]]:
 
     # Auto-Reconciliation: If no active Monthly Strangle is present, check Delta Exchange open positions directly!
 
-    has_strangle = any(g.get("strategy_type") == "MONTHLY_STRANGLE" for g in active)
+    has_strangle = any(g.get("strategy_type") in ("WEEKLY_STRANGLE", "MONTHLY_STRANGLE") for g in active)
 
     if not has_strangle:
 
@@ -3143,6 +3143,7 @@ def save_server_strategy_groups(groups: List[Dict[str, Any]]) -> None:
 
 
 
+_CACHE_LOCK = threading.Lock()
 _ATR7_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None, "env": None, "threshold": None}
 _WEEKLY_TICKERS_CACHE: Dict[Any, Any] = {}
 
@@ -3153,19 +3154,21 @@ def fetch_btc_atr7_pct(environment: str = "india", threshold: float = 4.0) -> Di
 
     now_ts = time.time()
 
-    if (
+    with _CACHE_LOCK:
 
-        _ATR7_CACHE["data"] is not None
+        if (
 
-        and _ATR7_CACHE["env"] == environment
+            _ATR7_CACHE["data"] is not None
 
-        and _ATR7_CACHE["threshold"] == threshold
+            and _ATR7_CACHE["env"] == environment
 
-        and (now_ts - _ATR7_CACHE["ts"]) < 300.0
+            and _ATR7_CACHE["threshold"] == threshold
 
-    ):
+            and (now_ts - _ATR7_CACHE["ts"]) < 300.0
 
-        return _ATR7_CACHE["data"]
+        ):
+
+            return dict(_ATR7_CACHE["data"])
 
     client = DeltaRESTClient(environment)
 
@@ -3255,15 +3258,17 @@ def fetch_btc_atr7_pct(environment: str = "india", threshold: float = 4.0) -> Di
 
     }
 
-    _ATR7_CACHE["ts"] = time.time()
+    with _CACHE_LOCK:
 
-    _ATR7_CACHE["env"] = environment
+        _ATR7_CACHE["ts"] = time.time()
 
-    _ATR7_CACHE["threshold"] = threshold
+        _ATR7_CACHE["env"] = environment
 
-    _ATR7_CACHE["data"] = result
+        _ATR7_CACHE["threshold"] = threshold
 
-    return result
+        _ATR7_CACHE["data"] = result
+
+    return dict(result)
 
 
 
@@ -4647,7 +4652,8 @@ def run_strategy_monitor_daemon():
                 try:
                     wsched = load_weekly_scheduler()
                     if wsched.get("enabled"):
-                        all_groups = load_server_strategy_groups()
+                        with GROUPS_LOCK:
+                            all_groups = load_server_strategy_groups()
                         has_active_weekly = any(g.get("status") == "MONITORING" and g.get("strategy_type") == "WEEKLY_STRANGLE" for g in all_groups)
                         if not has_active_weekly:
                             now_ist = datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)
@@ -4665,6 +4671,9 @@ def run_strategy_monitor_daemon():
                                     if w_creds and w_creds.get("api_key") and w_creds.get("api_secret"):
                                         if STRANGLE_EXECUTION_LOCK.acquire(blocking=False):
                                             try:
+                                                wsched = load_weekly_scheduler()
+                                                if wsched.get("last_executed_week") == week_id:
+                                                    continue
                                                 env_w = w_creds.get("environment", "india")
                                                 atr_info = fetch_btc_atr7_pct(env_w, threshold=float(wsched.get("atr_max", 4.0)))
                                                 wsched["last_atr7_pct"] = atr_info["atr7_pct"]
@@ -4690,103 +4699,6 @@ def run_strategy_monitor_daemon():
                                                 STRANGLE_EXECUTION_LOCK.release()
                 except Exception as w_err:
                     logger.debug("Weekly scheduler loop error: %s", w_err)
-
-            # 1. Automated Monthly Strangle Saturday IST Scheduler (DISABLED — removed from terminal)
-            if False and now_ts - last_sched_check >= 15.0:
-
-                last_sched_check = now_ts
-
-                try:
-
-                    sched = load_strangle_scheduler()
-
-                    if sched.get("enabled") and sched.get("selling_enabled", True):
-
-                        all_groups = load_server_strategy_groups()
-
-                        # Golden Rule: Check if a Monthly Strangle trade is currently active (MONITORING)
-
-                        has_active = any(g.get("status") == "MONITORING" and g.get("strategy_type") == "MONTHLY_STRANGLE" for g in all_groups)
-
-                        if not has_active:
-
-                            now_ist = datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)
-
-                            # Saturday is weekday 5
-
-                            if now_ist.weekday() == 5:
-
-                                current_date_str = now_ist.strftime("%Y-%m-%d")
-
-                                current_month_str = now_ist.strftime("%Y-%m")
-
-                                if sched.get("current_month") != current_month_str:
-
-                                    sched["current_month"] = current_month_str
-
-                                    sched["month_trade_count"] = 0
-
-
-
-                                # Rulebook Section 2: Maximum 2 trades per calendar month
-
-                                if sched.get("month_trade_count", 0) >= 2:
-
-                                    logger.debug("Monthly limit reached: 2 trades already deployed in %s. Standing by for next month.", current_month_str)
-
-                                elif sched.get("last_executed_date") != current_date_str:
-
-                                    trade_num = sched.get("month_trade_count", 0) + 1
-
-                                    logger.info("⏰ SATURDAY IST TRIGGER: Deploying automated Monthly Strangle (%s Lots) [Trade #%d of %s]!", sched.get("lots", 100), trade_num, current_month_str)
-
-                                    sched_creds = load_persistent_credentials()
-
-                                    if sched_creds and sched_creds.get("api_key") and sched_creds.get("api_secret"):
-
-                                        if STRANGLE_EXECUTION_LOCK.acquire(blocking=False):
-
-                                            try:
-
-                                                res = execute_monthly_strangle_order(
-
-                                                    sched_creds.get("environment", "india"),
-
-                                                    sched_creds.get("api_key"),
-
-                                                    sched_creds.get("api_secret"),
-
-                                                    lots=int(sched.get("lots", 100)),
-
-                                                )
-
-                                                sched["last_executed_date"] = current_date_str
-
-                                                sched["month_trade_count"] = trade_num
-
-                                                sched["trade_cycle"] = trade_num
-
-                                                save_strangle_scheduler(sched)
-
-                                                logger.info("✅ Automated Monthly Strangle deployed successfully! Group ID: %s | Month Trades: %d/2", res.get("group", {}).get("id"), trade_num)
-
-                                            finally:
-
-                                                STRANGLE_EXECUTION_LOCK.release()
-
-                                        else:
-
-                                            logger.info("Scheduler waiting: Strangle execution already in progress.")
-
-                                    else:
-
-                                        logger.warning("Auto-scheduler could not execute: No persistent credentials saved.")
-
-                except Exception as sched_err:
-
-                    logger.debug("Auto-scheduler loop error: %s", sched_err)
-
-
 
             # 2. 24/7 Strategy Groups Target Profit & Stop-Loss Monitor
 
@@ -5338,9 +5250,11 @@ def run_strategy_monitor_daemon():
 
                     if gid in status_map:
 
-                        lg["current_mtm"] = status_map[gid].get("current_mtm", lg.get("current_mtm"))
+                        for _fld in ("current_mtm", "last_checked", "surviving_leg_mode", "target", "notes"):
 
-                        lg["last_checked"] = status_map[gid].get("last_checked", lg.get("last_checked"))
+                            if _fld in status_map[gid]:
+
+                                lg[_fld] = status_map[gid][_fld]
 
                         if status_map[gid].get("status") in ("TARGET_HIT", "SL_HIT", "COMPLETED"):
 
@@ -5911,6 +5825,9 @@ def api_weekly_strangle_scheduler():
     """Inspect or configure automated Friday 23:30 IST Weekly Strangle scheduler."""
     wsched = load_weekly_scheduler()
     if request.method == "POST":
+        state = get_browser_state()
+        if not state["api_key"] or not state["api_secret"]:
+            return jsonify(error="API key and secret required."), 401
         data = request.get_json(silent=True) or {}
         if "enabled" in data:
             wsched["enabled"] = bool(data["enabled"])
@@ -5937,21 +5854,20 @@ def api_weekly_strangle_execute():
     if not state["api_key"] or not state["api_secret"]:
         return jsonify(error="API key and secret required."), 401
     data = request.get_json(silent=True) or {}
-    wsched = load_weekly_scheduler()
-    lots = max(1, int(safe_float(data.get("lots"), wsched.get("lots", 25))))
-    force_atr = bool(data.get("force_atr", False))
-    with GROUPS_LOCK:
-        groups = load_server_strategy_groups()
-    active_weekly = next((g for g in groups if g.get("strategy_type") == "WEEKLY_STRANGLE" and g.get("status") == "MONITORING"), None)
-    if active_weekly:
-        return jsonify(error=f"Golden Rule Active: '{active_weekly.get('name')}' is already live!"), 400
-    env = state.get("environment") or "india"
-    atr_info = fetch_btc_atr7_pct(env, threshold=float(wsched.get("atr_max", 4.0)))
-    if not atr_info["atr7_pass"]:
-        return jsonify(error=f"BLOCKED: ATR(7) = {atr_info['atr7_pct']}% >= {atr_info['threshold']}% (High Volatility Skip Rule).", atr7=atr_info), 400
     if not STRANGLE_EXECUTION_LOCK.acquire(blocking=False):
         return jsonify(error="Weekly Strangle execution already in progress."), 409
     try:
+        wsched = load_weekly_scheduler()
+        lots = max(1, int(safe_float(data.get("lots"), wsched.get("lots", 25))))
+        with GROUPS_LOCK:
+            groups = load_server_strategy_groups()
+        active_weekly = next((g for g in groups if g.get("strategy_type") == "WEEKLY_STRANGLE" and g.get("status") == "MONITORING"), None)
+        if active_weekly:
+            return jsonify(error=f"Golden Rule Active: '{active_weekly.get('name')}' is already live!"), 400
+        env = state.get("environment") or "india"
+        atr_info = fetch_btc_atr7_pct(env, threshold=float(wsched.get("atr_max", 4.0)))
+        if not atr_info["atr7_pass"]:
+            return jsonify(error=f"BLOCKED: ATR(7) = {atr_info['atr7_pct']}% >= {atr_info['threshold']}% (High Volatility Skip Rule).", atr7=atr_info), 400
         res = execute_weekly_strangle_order(
             env,
             state["api_key"],
@@ -5967,6 +5883,9 @@ def api_weekly_strangle_execute():
         wsched["last_atr7_pct"] = atr_info["atr7_pct"]
         save_weekly_scheduler(wsched)
         return jsonify(res)
+    except Exception as exc:
+        logger.exception("Manual Weekly Strangle execution error: %s", exc)
+        return jsonify(error=str(exc)), 500
     finally:
         STRANGLE_EXECUTION_LOCK.release()
 
@@ -5974,6 +5893,9 @@ def api_weekly_strangle_execute():
 @app.post("/api/strategy/weekly-strangle/save-default-lots")
 def api_save_weekly_default_lots():
     """Save user's preferred default Weekly Strangle lot size permanently."""
+    state = get_browser_state()
+    if not state["api_key"] or not state["api_secret"]:
+        return jsonify(error="API key and secret required."), 401
     data = request.get_json(silent=True) or {}
     lots = max(1, int(safe_float(data.get("lots", 25), 25)))
     wsched = load_weekly_scheduler()
@@ -5994,7 +5916,8 @@ def api_outbound_ip():
 
 if __name__ == "__main__":
 
-    app.run(host="0.0.0.0", port=5000, debug=True)
+    _dbg = os.getenv("FLASK_DEBUG", "").strip().lower() in ("1", "true", "yes")
+    app.run(host="0.0.0.0", port=5000, debug=_dbg, use_reloader=False)
 
 
 
