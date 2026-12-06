@@ -3459,7 +3459,7 @@ def select_weekly_strangle_strikes(environment: str = "india") -> Dict[str, Any]
 
 
 
-def calculate_weekly_strangle_math(call_price: float, put_price: float, lots: int = 25, tp_pct: float = 0.60, sl_mult: float = 3.0) -> Dict[str, Any]:
+def calculate_weekly_strangle_math(call_price: float, put_price: float, lots: int = 10, tp_pct: float = 0.60, sl_mult: float = 3.0) -> Dict[str, Any]:
 
     """Weekly Friday Strangle math: 60% combined TP target and 3.0x per-leg native SL."""
 
@@ -3509,7 +3509,7 @@ def calculate_weekly_strangle_math(call_price: float, put_price: float, lots: in
 
 
 
-def execute_weekly_strangle_order(env: str, key: str, secret: str, lots: int = 25, tp_pct: float = 0.60, sl_mult: float = 3.0) -> Dict[str, Any]:
+def execute_weekly_strangle_order(env: str, key: str, secret: str, lots: int = 10, tp_pct: float = 0.60, sl_mult: float = 3.0) -> Dict[str, Any]:
 
     """Execute SELL MARKET orders for OTM-1 Call & Put, attach 3x per-leg native SL, and register WEEKLY_STRANGLE group."""
 
@@ -3712,7 +3712,7 @@ def load_weekly_scheduler() -> Dict[str, Any]:
 
         "enabled": os.getenv("WEEKLY_SCHEDULER_ENABLED", "").strip().lower() in ("1", "true", "yes"),
 
-        "lots": max(1, int(safe_float(os.getenv("WEEKLY_DEFAULT_LOTS", "25"), 25))),
+        "lots": max(1, int(safe_float(os.getenv("WEEKLY_DEFAULT_LOTS", "10"), 10))),
 
         "tp_pct": 0.60,
 
@@ -5131,7 +5131,7 @@ def run_strategy_monitor_daemon():
 
                 # Catastrophic Black-Swan Hard Loss Cap for WEEKLY_STRANGLE (protects account in extreme flash-whipsaw)
                 if grp.get("strategy_type") == "WEEKLY_STRANGLE":
-                    catastrophic_cap = max(150.0, safe_float(grp.get("lots"), 25) * 6.0)
+                    catastrophic_cap = max(60.0, safe_float(grp.get("lots"), 10) * 6.0)
                     if combined_mtm <= -catastrophic_cap:
                         logger.critical("🚨 CATASTROPHIC HARD CAP HIT for '%s': MTM=$%.2f <= -$%.2f! Emergency closing all open legs!", grp.get("name"), combined_mtm, catastrophic_cap)
                         dummy_state = {"environment": env, "api_key": key, "api_secret": secret, "tdx_client": None}
