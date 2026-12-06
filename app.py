@@ -3421,6 +3421,18 @@ def select_weekly_strangle_strikes(environment: str = "india") -> Dict[str, Any]
 
     puts = [leg for t in tickers if t.get("contract_type") == "put_options" for leg in [_build_leg(t, False)] if leg]
 
+    liquid_calls = [c for c in calls if c.get("bid", 0) > 0]
+
+    liquid_puts = [p for p in puts if p.get("bid", 0) > 0]
+
+    if liquid_calls:
+
+        calls = liquid_calls
+
+    if liquid_puts:
+
+        puts = liquid_puts
+
     if not calls or not puts:
 
         raise ValueError(f"Missing OTM-1 Call or Put for weekly expiry {target_expiry} (spot={spot}).")
@@ -3572,6 +3584,34 @@ def execute_weekly_strangle_order(env: str, key: str, secret: str, lots: int = 2
             logger.critical("CRITICAL: Weekly Call rollback failed: %s", rb_err)
 
         raise DeltaAPIError(f"Weekly Put execution failed ({put_err}). Emergency rollback executed on Call leg.") from put_err
+
+    def _filled_qty(order_res: Any, req_lots: int) -> int:
+        if not isinstance(order_res, dict):
+            return 0
+        if str(order_res.get("state", "")).lower() == "cancelled":
+            unfilled = safe_float(order_res.get("unfilled_size"), req_lots)
+            return max(0, int(req_lots - unfilled))
+        unfilled = safe_float(order_res.get("unfilled_size"), 0)
+        return max(0, int(req_lots - unfilled))
+
+    call_filled = _filled_qty(call_res, int(lots))
+    put_filled = _filled_qty(put_res, int(lots))
+    if call_filled <= 0 or put_filled <= 0:
+        for f_leg, f_qty in ((call_leg, call_filled), (put_leg, put_filled)):
+            if f_qty > 0:
+                try:
+                    rest_client.authenticated_request("POST", "/v2/orders", body={
+                        "product_id": int(f_leg["product_id"]),
+                        "size": int(f_qty),
+                        "side": "buy",
+                        "order_type": "market_order",
+                        "reduce_only": True,
+                        "time_in_force": "ioc",
+                        "client_order_id": f"wkioc-{secrets.token_hex(4)}",
+                    })
+                except Exception as rb_err:
+                    logger.critical("IOC rollback failed for %s: %s", f_leg.get("symbol"), rb_err)
+        raise DeltaAPIError(f"IOC fill incomplete (Call={call_filled}/{lots}, Put={put_filled}/{lots}). Rolled back to prevent naked leg.")
 
     call_fill = safe_float((call_res or {}).get("average_fill_price")) or call_leg["mark"]
 
@@ -4294,8 +4334,19 @@ def set_delta_native_bracket_sl(env: str, key: str, secret: str, product_id: int
     """Attach native GTC Stop-Loss order directly to Delta Exchange matching engine (visible in Stop Orders tab)."""
     try:
         client = DeltaRESTClient(env, key, secret)
-        sl_float = round(float(stop_loss_price), 1)
-        limit_float = round(sl_float * 1.05, 1)
+        tick = 0.1
+        try:
+            for prod in get_cached_products(env):
+                if int(prod.get("id") or 0) == int(product_id):
+                    t_val = safe_float(prod.get("tick_size"), 0.1)
+                    if t_val > 0:
+                        tick = t_val
+                    break
+        except Exception:
+            pass
+        decimals = max(1, len(str(tick).rstrip("0").split(".")[1]) if "." in str(tick).rstrip("0") else 0)
+        sl_float = round(round(float(stop_loss_price) / tick) * tick, decimals)
+        limit_float = round(round((sl_float * 1.25) / tick) * tick, decimals)
 
         # 1. Deduplication & Cleanup guard: cancel ALL existing stop orders for this product before placing fresh one
         existing = client.authenticated_request("GET", "/v2/orders", params={"state": "pending"})
@@ -5077,6 +5128,23 @@ def run_strategy_monitor_daemon():
                     except Exception as h_err:
                         logger.debug("Auto-history archive error: %s", h_err)
                     continue
+
+                # Catastrophic Black-Swan Hard Loss Cap for WEEKLY_STRANGLE (protects account in extreme flash-whipsaw)
+                if grp.get("strategy_type") == "WEEKLY_STRANGLE":
+                    catastrophic_cap = max(150.0, safe_float(grp.get("lots"), 25) * 6.0)
+                    if combined_mtm <= -catastrophic_cap:
+                        logger.critical("🚨 CATASTROPHIC HARD CAP HIT for '%s': MTM=$%.2f <= -$%.2f! Emergency closing all open legs!", grp.get("name"), combined_mtm, catastrophic_cap)
+                        dummy_state = {"environment": env, "api_key": key, "api_secret": secret, "tdx_client": None}
+                        for leg in grp_legs:
+                            try:
+                                close_single_position(dummy_state, leg)
+                            except Exception as cap_err:
+                                logger.error("Catastrophic cap close error for %s: %s", leg.get("symbol"), cap_err)
+                        cancel_delta_orders_for_strategy_group(env, key, secret, grp_legs)
+                        grp["status"] = "SL_HIT"
+                        grp["exit_reason"] = f"Catastrophic Hard Cap Hit (-${abs(combined_mtm):.2f})"
+                        dirty = True
+                        continue
 
                 # Trigger Target Profit Auto-Close
 
