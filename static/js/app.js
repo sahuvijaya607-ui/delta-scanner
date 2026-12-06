@@ -9155,7 +9155,7 @@
     let weeklyFetching = false;
 
     function syncLotUI(lots) {
-      const n = Math.max(1, parseInt(lots || 25, 10) || 25);
+      const n = Math.max(1, parseInt(lots || 10, 10) || 10);
       if (wEl.btcSizeNote) wEl.btcSizeNote.textContent = `Position Size: ${(n * 0.001).toFixed(3)} BTC per leg`;
       panel.querySelectorAll('[data-wlot]').forEach((b) => {
         b.classList.toggle('active', parseInt(b.dataset.wlot, 10) === n);
@@ -9166,7 +9166,7 @@
       if (weeklyFetching) return;
       weeklyFetching = true;
       try {
-        const lots = Math.max(1, parseInt((wEl.lotsInput && wEl.lotsInput.value) || 25, 10) || 25);
+        const lots = Math.max(1, parseInt((wEl.lotsInput && wEl.lotsInput.value) || 10, 10) || 10);
         const res = await fetch(`/api/strategy/weekly-strangle/preview?lots=${lots}`);
         const d = await res.json();
         if (!d || !d.ok) return;
